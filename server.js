@@ -1,8 +1,9 @@
 const express = require('express');
 const axios = require('axios');
+const { chromium } = require('playwright');
 
 const app = express();
-const PORT = 7000;
+const PORT = process.env.PORT || 7000;
 const DADDY_SCHEDULE = 'https://dlhd.pk/schedule/schedule-generated.json';
 
 app.use((req, res, next) => {
@@ -90,15 +91,67 @@ app.get('/meta/channel/:id.json', async (req, res) => {
   }
 });
 
+async function extractM3u8(embedUrl) {
+  const browser = await chromium.launch({ 
+    headless: true,
+    args: ['--no-sandbox', '--disable-setuid-sandbox']
+  });
+  const context = await browser.newContext({
+    userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
+  });
+  const page = await context.newPage();
+  let m3u8Url = null;
+  let capturedHeaders = {};
+
+  page.on('request', request => {
+    const url = request.url();
+    if (!m3u8Url && url.includes('.m3u8')) {
+      m3u8Url = url;
+      capturedHeaders = request.headers();
+    }
+  });
+
+  try {
+    await page.goto(embedUrl, { waitUntil: 'networkidle', timeout: 15000 });
+    if (!m3u8Url) await page.waitForTimeout(3000);
+  } catch (e) {}
+
+  await browser.close();
+  return m3u8Url ? { url: m3u8Url, headers: capturedHeaders } : null;
+}
+
 app.get('/stream/channel/:id.json', async (req, res) => {
   try {
     const channelId = req.params.id.replace('dlhd_', '');
-    const folders = ['stream', 'cast', 'watch', 'plus', 'casting', 'player'];
-    const streams = folders.map(folder => ({
-      externalUrl: `https://dlhd.pk/${folder}/stream-${channelId}.php`,
-      title: `📺 Lukie Sports (${folder})`,
-    }));
-    res.json({ streams });
+    const embedUrl = `https://dlhd.pk/stream/stream-${channelId}.php`;
+    
+    const result = await extractM3u8(embedUrl);
+    
+    if (result) {
+      res.json({
+        streams: [{
+          url: result.url,
+          title: '🔴 Lukie Sports HD',
+          behaviorHints: {
+            notWebReady: false,
+            proxyHeaders: {
+              request: {
+                'Referer': embedUrl,
+                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
+              }
+            }
+          }
+        }]
+      });
+    } else {
+      // fallback to external
+      res.json({
+        streams: [{
+          externalUrl: embedUrl,
+          title: '📺 Lukie Sports (External)'
+        }]
+      });
+    }
   } catch (e) {
     res.json({ streams: [] });
   }
